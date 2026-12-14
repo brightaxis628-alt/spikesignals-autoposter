@@ -13,7 +13,7 @@ load_dotenv()
 from services.video_editor import add_logo
 from services.downloader_service import download_video_from_url, search_trending_videos
 from services.zernio_service import publish_video as zernio_publish_video, get_zernio_client
-from services.youtube_service import upload_video as native_youtube_upload, check_youtube_status
+from services.youtube_service import upload_video as native_youtube_upload, check_youtube_status, YOUTUBE_ACCOUNTS
 from services.ai_generator_service import generate_video_prompts, generate_kling_video, generate_viral_copy
 
 app = FastAPI(title="SpikeSignals Video Autoposter & Downloader")
@@ -74,7 +74,7 @@ def health_check():
     return {
         "status": "online",
         "service": "SpikeSignals Video Autoposter & Downloader",
-        "version": "2.1.0"
+        "version": "2.2.0"
     }
 
 @app.get("/platform-status")
@@ -296,6 +296,7 @@ class FetchAndPublishRequest(BaseModel):
     caption: Optional[str] = ""
     public_base_url: str = ""
     platforms: List[str] = ["instagram", "tiktok", "youtube"]
+    youtube_accounts: Optional[List[str]] = None
     logo_path: Optional[str] = "logos/logo.png"
     logo_position: Optional[str] = "top-left"
 
@@ -349,17 +350,17 @@ async def fetch_and_publish(data: FetchAndPublishRequest, request: Request):
             except Exception as e:
                 results["tiktok"] = {"status": "error", "message": str(e)}
 
-        # 3. YouTube Upload (Zernio if connected, otherwise Native Google OAuth)
+        # 3. YouTube Upload (Supports choosing @BrightAxisCo, @MyInterviewCopilot, or both)
         if "youtube" in data.platforms:
-            try:
-                zernio_publish_video(output_path, f"{title}\n\n{description}", "youtube")
-                results["youtube"] = {"status": "success", "result": "Published to YouTube via Zernio"}
-            except Exception as z_err:
+            yt_targets = [a for a in (data.youtube_accounts or ["brightaxis"]) if a in YOUTUBE_ACCOUNTS] or ["brightaxis"]
+            for acct_key in yt_targets:
+                acct_label = YOUTUBE_ACCOUNTS[acct_key]["label"]
+                res_key = f"youtube ({acct_label})"
                 try:
-                    yt_res = native_youtube_upload(output_path, title, description)
-                    results["youtube"] = {"status": "success", "result": f"Published to YouTube natively. Video ID: {yt_res}"}
+                    yt_res = native_youtube_upload(output_path, title, description, account_key=acct_key)
+                    results[res_key] = {"status": "success", "result": f"Published to {acct_label} (Video ID: {yt_res})"}
                 except Exception as e:
-                    results["youtube"] = {"status": "error", "message": str(e)}
+                    results[res_key] = {"status": "error", "message": str(e)}
 
         return {
             "status": "success",
@@ -378,6 +379,7 @@ class PublishRequest(BaseModel):
     caption: str
     public_base_url: str = "" # Provide ngrok URL or Render URL
     platforms: List[str] = ["instagram", "tiktok", "youtube"]
+    youtube_accounts: Optional[List[str]] = None
 
 class AIGenerationRequest(BaseModel):
     search_heading: str
@@ -474,17 +476,17 @@ async def publish_all(data: PublishRequest, request: Request):
             except Exception as e:
                 results["tiktok"] = {"status": "error", "message": str(e)}
 
-        # 3. YouTube Upload (Zernio if connected, otherwise Native Google OAuth)
+        # 3. YouTube Upload (Supports choosing @BrightAxisCo, @MyInterviewCopilot, or both)
         if "youtube" in data.platforms:
-            try:
-                zernio_publish_video(edited_video_path, f"{data.title}\n\n{data.description}", "youtube")
-                results["youtube"] = {"status": "success", "result": "Published to YouTube via Zernio"}
-            except Exception as z_err:
+            yt_targets = [a for a in (data.youtube_accounts or ["brightaxis"]) if a in YOUTUBE_ACCOUNTS] or ["brightaxis"]
+            for acct_key in yt_targets:
+                acct_label = YOUTUBE_ACCOUNTS[acct_key]["label"]
+                res_key = f"youtube ({acct_label})"
                 try:
-                    yt_res = native_youtube_upload(edited_video_path, data.title, data.description)
-                    results["youtube"] = {"status": "success", "result": f"Published to YouTube natively. Video ID: {yt_res}"}
+                    yt_res = native_youtube_upload(edited_video_path, data.title, data.description, account_key=acct_key)
+                    results[res_key] = {"status": "success", "result": f"Published to {acct_label} (Video ID: {yt_res})"}
                 except Exception as e:
-                    results["youtube"] = {"status": "error", "message": str(e)}
+                    results[res_key] = {"status": "error", "message": str(e)}
 
         return {
             "status": "success",

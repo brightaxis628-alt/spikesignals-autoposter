@@ -234,15 +234,47 @@
                         </label>
 
                         <label class="platform-toggle">
-                            <input type="checkbox" name="platforms" value="youtube" checked>
+                            <input type="checkbox" name="platforms" value="youtube" id="youtubeMainCheckbox" checked>
                             <div class="platform-card youtube">
                                 <i class="fa-brands fa-youtube"></i>
                                 <span>YouTube</span>
-                                <div class="account-badge">
-                                    <i class="fa-solid fa-circle-check"></i> Connected
+                                <div class="account-badge" id="youtubeMainBadge">
+                                    <i class="fa-solid fa-circle-check"></i> Select Account
                                 </div>
                             </div>
                         </label>
+                    </div>
+
+                    <!-- Dual YouTube Account Selector -->
+                    <div id="youtubeChannelSelector" class="yt-channel-selector">
+                        <div class="yt-selector-header">
+                            <i class="fa-brands fa-youtube"></i>
+                            <span>Choose YouTube Account(s) to Post:</span>
+                        </div>
+                        <div class="yt-channel-grid">
+                            <label class="yt-channel-option">
+                                <input type="checkbox" name="youtube_accounts" value="brightaxis" checked>
+                                <div class="yt-channel-card">
+                                    <div class="yt-channel-meta">
+                                        <span class="yt-channel-name"><i class="fa-solid fa-circle-check yt-check-icon"></i> @BrightAxisCo</span>
+                                        <span class="yt-channel-email">brightaxis628@gmail.com</span>
+                                    </div>
+                                    <span class="account-badge" id="ytBadge_brightaxis">Connected</span>
+                                </div>
+                            </label>
+
+                            <label class="yt-channel-option">
+                                <input type="checkbox" name="youtube_accounts" value="copilot">
+                                <div class="yt-channel-card">
+                                    <div class="yt-channel-meta">
+                                        <span class="yt-channel-name"><i class="fa-solid fa-circle-check yt-check-icon"></i> @MyInterviewCopilot</span>
+                                        <span class="yt-channel-email">myinterviewcopilot@gmail.com</span>
+                                    </div>
+                                    <span class="account-badge" id="ytBadge_copilot">Connected</span>
+                                </div>
+                            </label>
+                        </div>
+                        <small class="help-text">Pick either YouTube account — or select both to publish to both channels at once.</small>
                     </div>
                 </div>
 

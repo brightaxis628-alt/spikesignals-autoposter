@@ -109,22 +109,83 @@ document.addEventListener('DOMContentLoaded', () => {
     // Initial state on page load: Trending tab guidance (never upload wording)
     showModeHint('fetch');
 
-    // Non-blocking platform connection health check (auto-unchecks expired YouTube token so TikTok/IG uploads run cleanly)
+    // Dual YouTube Account Selector Toggle & Live Status Sync
+    const ytMainCheckbox = document.getElementById('youtubeMainCheckbox') || document.querySelector('input[name="platforms"][value="youtube"]');
+    const ytChannelSelector = document.getElementById('youtubeChannelSelector');
+    const ytMainBadge = document.getElementById('youtubeMainBadge') || document.querySelector('.platform-card.youtube .account-badge');
+
+    function updateYtSelectorVisibility() {
+        if (!ytChannelSelector || !ytMainCheckbox) return;
+        if (ytMainCheckbox.checked) {
+            ytChannelSelector.classList.remove('hidden');
+            const checkedYt = document.querySelectorAll('input[name="youtube_accounts"]:checked');
+            if (checkedYt.length === 0) {
+                const firstOpt = document.querySelector('input[name="youtube_accounts"]');
+                if (firstOpt) firstOpt.checked = true;
+            }
+        } else {
+            ytChannelSelector.classList.add('hidden');
+        }
+    }
+
+    if (ytMainCheckbox) {
+        ytMainCheckbox.addEventListener('change', updateYtSelectorVisibility);
+        updateYtSelectorVisibility();
+    }
+
+    // Non-blocking platform connection health check (syncs @BrightAxisCo & @MyInterviewCopilot badges)
     (async function syncPlatformHealth() {
         try {
             const res = await fetch('/platform-status');
             const data = await res.json();
             if (data.status === 'success' && data.platforms && data.platforms.youtube) {
                 const ytInfo = data.platforms.youtube;
-                const ytCheckbox = document.querySelector('input[name="platforms"][value="youtube"]');
-                const ytBadge = document.querySelector('.platform-card.youtube .account-badge');
-                if (!ytInfo.connected) {
-                    if (ytCheckbox) ytCheckbox.checked = false;
-                    if (ytBadge) {
-                        ytBadge.innerHTML = `<i class="fa-solid fa-clock-rotate-left"></i> Token Expired`;
-                        ytBadge.style.background = 'rgba(245, 158, 11, 0.18)';
-                        ytBadge.style.color = '#fbbf24';
-                        ytBadge.title = ytInfo.message || 'YouTube OAuth token needs re-authorization';
+                const accounts = ytInfo.accounts || {};
+
+                ['brightaxis', 'copilot'].forEach(key => {
+                    const acc = accounts[key];
+                    const badge = document.getElementById(`ytBadge_${key}`);
+                    const input = document.querySelector(`input[name="youtube_accounts"][value="${key}"]`);
+                    if (!acc || !badge) return;
+                    if (acc.connected) {
+                        badge.innerHTML = `<i class="fa-solid fa-circle-check"></i> Connected`;
+                        badge.style.background = 'rgba(16, 185, 129, 0.14)';
+                        badge.style.color = '#34d399';
+                    } else {
+                        badge.innerHTML = `<i class="fa-solid fa-clock-rotate-left"></i> Needs Auth`;
+                        badge.style.background = 'rgba(245, 158, 11, 0.18)';
+                        badge.style.color = '#fbbf24';
+                        badge.title = acc.message || 'Needs authorization';
+                        if (input && ytInfo.connected) {
+                            input.checked = false;
+                        }
+                    }
+                });
+
+                if (ytInfo.connected) {
+                    const handles = ytInfo.connected_handles || [];
+                    if (ytMainBadge) {
+                        ytMainBadge.innerHTML = handles.length === 2
+                            ? `<i class="fa-solid fa-circle-check"></i> 2 Channels Ready`
+                            : `<i class="fa-solid fa-circle-check"></i> ${handles[0] || 'Connected'}`;
+                    }
+                    // Ensure at least one connected account is checked
+                    const anyChecked = document.querySelectorAll('input[name="youtube_accounts"]:checked');
+                    if (anyChecked.length === 0) {
+                        const firstConnectedKey = Object.keys(accounts).find(k => accounts[k] && accounts[k].connected);
+                        if (firstConnectedKey) {
+                            const inp = document.querySelector(`input[name="youtube_accounts"][value="${firstConnectedKey}"]`);
+                            if (inp) inp.checked = true;
+                        }
+                    }
+                } else {
+                    if (ytMainCheckbox) ytMainCheckbox.checked = false;
+                    updateYtSelectorVisibility();
+                    if (ytMainBadge) {
+                        ytMainBadge.innerHTML = `<i class="fa-solid fa-clock-rotate-left"></i> Setup Pending`;
+                        ytMainBadge.style.background = 'rgba(245, 158, 11, 0.18)';
+                        ytMainBadge.style.color = '#fbbf24';
+                        ytMainBadge.title = 'Tap to view @BrightAxisCo & @MyInterviewCopilot channels';
                     }
                 }
             }
@@ -756,6 +817,16 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
+        let youtubeAccounts = [];
+        if (platforms.includes('youtube')) {
+            const ytChecked = document.querySelectorAll('input[name="youtube_accounts"]:checked');
+            youtubeAccounts = Array.from(ytChecked).map(cb => cb.value);
+            if (youtubeAccounts.length === 0) {
+                alert("Please select which YouTube account to post to (@BrightAxisCo or @MyInterviewCopilot).");
+                return;
+            }
+        }
+
         const publicBaseUrl = publicBaseUrlInput.value.trim();
 
         if (currentMode === 'fetch') {
@@ -814,6 +885,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     caption: captionInput.value.trim(),
                     public_base_url: publicBaseUrl,
                     platforms: platforms,
+                    youtube_accounts: youtubeAccounts,
                     logo_path: chosenLogoPath,
                     logo_position: chosenPosition
                 };
@@ -891,7 +963,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     description: descInput.value.trim(),
                     caption: captionInput.value.trim(),
                     public_base_url: publicBaseUrl,
-                    platforms: platforms
+                    platforms: platforms,
+                    youtube_accounts: youtubeAccounts
                 };
 
                 const uploadHeartbeat = setInterval(() => {
@@ -943,7 +1016,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 const aiPayload = {
                     search_heading: heading,
                     public_base_url: publicBaseUrl,
-                    platforms: platforms
+                    platforms: platforms,
+                    youtube_accounts: youtubeAccounts
                 };
 
                 const aiRes = await fetch('/generate-ai-media', {
