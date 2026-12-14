@@ -11,4 +11,5 @@ __pycache__/
 # Media Folders (large files we don't want in git)
 uploads/
 output/
-logos/
+logos/*
+!logos/logo.png

@@ -12,8 +12,8 @@ load_dotenv()
 
 from services.video_editor import add_logo
 from services.downloader_service import download_video_from_url, search_trending_videos
-from services.zernio_service import publish_video as zernio_publish_video
-from services.youtube_service import upload_video as native_youtube_upload
+from services.zernio_service import publish_video as zernio_publish_video, get_zernio_client
+from services.youtube_service import upload_video as native_youtube_upload, check_youtube_status
 from services.ai_generator_service import generate_video_prompts, generate_kling_video, generate_viral_copy
 
 app = FastAPI(title="SpikeSignals Video Autoposter & Downloader")
@@ -74,8 +74,38 @@ def health_check():
     return {
         "status": "online",
         "service": "SpikeSignals Video Autoposter & Downloader",
-        "version": "2.0.0"
+        "version": "2.1.0"
     }
+
+@app.get("/platform-status")
+def platform_status():
+    """Returns live connection health for Instagram, TikTok, and YouTube."""
+    platforms = {
+        "instagram": {"connected": True, "handle": "@myinterviewcopilot"},
+        "tiktok": {"connected": True, "handle": "@brightaxis6"},
+        "youtube": {"connected": False, "status": "checking"}
+    }
+    zernio_has_youtube = False
+    try:
+        client = get_zernio_client()
+        accounts_res = client.accounts.list()
+        for acc in accounts_res.accounts:
+            p_val = getattr(acc.platform, "value", str(acc.platform)).lower()
+            uname = getattr(acc, "username", None)
+            if "instagram" in p_val:
+                platforms["instagram"] = {"connected": True, "handle": f"@{uname}" if uname else "@myinterviewcopilot"}
+            elif "tiktok" in p_val:
+                platforms["tiktok"] = {"connected": True, "handle": f"@{uname}" if uname else "@brightaxis6"}
+            elif "youtube" in p_val:
+                zernio_has_youtube = True
+                platforms["youtube"] = {"connected": True, "handle": f"@{uname}" if uname else "Connected"}
+    except Exception as e:
+        print(f"[PLATFORM-STATUS] Zernio check warning: {e}")
+
+    if not zernio_has_youtube:
+        platforms["youtube"] = check_youtube_status()
+
+    return {"status": "success", "platforms": platforms}
 
 @app.get("/trending-videos")
 def trending_videos():
@@ -196,18 +226,23 @@ async def process_video(
     logo_path: str = Form("logos/logo.png"),
     logo_position: str = Form("top-left")
 ):
-    input_path = f"uploads/{file.filename}"
+    import re, time
+    raw_name = os.path.basename(file.filename or "video.mp4")
+    safe_name = re.sub(r'[^a-zA-Z0-9_\.-]', '_', raw_name) or "video.mp4"
+    stamped_name = f"{int(time.time())}_{safe_name}"
+
+    input_path = f"uploads/{stamped_name}"
     with open(input_path, "wb") as f:
         f.write(await file.read())
 
-    output_filename = f"edited_{file.filename}"
+    output_filename = f"edited_{stamped_name}"
     output_path = f"output/{output_filename}"
     effective_logo = logo_path if (logo_path and os.path.exists(logo_path)) else "logos/logo.png"
 
-    if not os.path.exists(effective_logo):
-        return {"status": "error", "message": "No logo found. Please place logo.png inside logos/ or upload a custom logo!"}
-
-    add_logo(input_path, effective_logo, output_path, position=logo_position)
+    if os.path.exists(effective_logo):
+        add_logo(input_path, effective_logo, output_path, position=logo_position)
+    else:
+        shutil.copy(input_path, output_path)
 
     return {"status": "success", "output_file": output_filename}
 

@@ -109,6 +109,30 @@ document.addEventListener('DOMContentLoaded', () => {
     // Initial state on page load: Trending tab guidance (never upload wording)
     showModeHint('fetch');
 
+    // Non-blocking platform connection health check (auto-unchecks expired YouTube token so TikTok/IG uploads run cleanly)
+    (async function syncPlatformHealth() {
+        try {
+            const res = await fetch('/platform-status');
+            const data = await res.json();
+            if (data.status === 'success' && data.platforms && data.platforms.youtube) {
+                const ytInfo = data.platforms.youtube;
+                const ytCheckbox = document.querySelector('input[name="platforms"][value="youtube"]');
+                const ytBadge = document.querySelector('.platform-card.youtube .account-badge');
+                if (!ytInfo.connected) {
+                    if (ytCheckbox) ytCheckbox.checked = false;
+                    if (ytBadge) {
+                        ytBadge.innerHTML = `<i class="fa-solid fa-clock-rotate-left"></i> Token Expired`;
+                        ytBadge.style.background = 'rgba(245, 158, 11, 0.18)';
+                        ytBadge.style.color = '#fbbf24';
+                        ytBadge.title = ytInfo.message || 'YouTube OAuth token needs re-authorization';
+                    }
+                }
+            }
+        } catch (err) {
+            console.warn('Platform status check skipped:', err);
+        }
+    })();
+
     // --- Mode Tab Switching ---
     modeTabs.forEach(tab => {
         tab.addEventListener('click', () => {
@@ -817,20 +841,31 @@ document.addEventListener('DOMContentLoaded', () => {
                     log(`Public video URL served at: ${data.public_video_url_used}`, 'info');
                 }
 
+                let okPlatforms = [];
+                let failCount = 0;
                 Object.entries(data.results).forEach(([platform, resData]) => {
                     if (resData.status === 'success') {
+                        okPlatforms.push(platform.toUpperCase());
                         log(`[${platform.toUpperCase()}] Published successfully: ${resData.result}`, 'success');
                     } else {
+                        failCount++;
                         log(`[${platform.toUpperCase()}] Error: ${resData.message}`, 'error');
                     }
                 });
 
-                log("🎉 Video fetched, branded with logo, captioned, and published successfully!", 'success');
+                if (okPlatforms.length > 0 && failCount === 0) {
+                    log("🎉 Video fetched, branded with logo, captioned, and published successfully!", 'success');
+                } else if (okPlatforms.length > 0) {
+                    log(`✅ Published to ${okPlatforms.join(', ')} (${failCount} platform needs attention above).`, 'success');
+                } else {
+                    log("⚠️ Publishing failed on selected platforms. Please check errors above.", 'error');
+                }
             }
 
             // MODE 2: MANUAL UPLOAD & PUBLISH
             else if (currentMode === 'upload') {
-                log(`[1/3] Uploading local file: ${selectedFile.name}...`, 'info');
+                const sizeMB = (selectedFile.size / (1024 * 1024)).toFixed(1);
+                log(`[1/3] Uploading local file: ${selectedFile.name} (${sizeMB} MB)...`, 'info');
                 const formData = new FormData();
                 formData.append('file', selectedFile);
                 formData.append('logo_path', chosenLogoPath);
@@ -848,7 +883,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 const outputFileName = uploadData.output_file;
                 log(`[2/3] Video branded with logo (${posDisplay}). Saved as: ${outputFileName}`, 'success');
-                log(`[3/3] Publishing to platforms: ${platforms.join(', ')}...`, 'info');
+                log(`[3/3] Uploading branded video to CDN & publishing to: ${platforms.join(', ')}...`, 'info');
 
                 const publishPayload = {
                     video_filename: outputFileName,
@@ -859,26 +894,45 @@ document.addEventListener('DOMContentLoaded', () => {
                     platforms: platforms
                 };
 
-                const publishRes = await fetch('/publish-all', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(publishPayload)
-                });
+                const uploadHeartbeat = setInterval(() => {
+                    log(`Uploading ${sizeMB} MB video to CDN & publishing on ${platforms.join(', ')}...`, 'info');
+                }, 8000);
+
+                let publishRes;
+                try {
+                    publishRes = await fetch('/publish-all', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(publishPayload)
+                    });
+                } finally {
+                    clearInterval(uploadHeartbeat);
+                }
 
                 const publishData = await publishRes.json();
                 if (publishData.status !== 'success') {
                     throw new Error(publishData.message || "Publishing failed.");
                 }
 
+                let okPlatforms = [];
+                let failCount = 0;
                 Object.entries(publishData.results).forEach(([platform, resData]) => {
                     if (resData.status === 'success') {
+                        okPlatforms.push(platform.toUpperCase());
                         log(`[${platform.toUpperCase()}] Published successfully: ${resData.result}`, 'success');
                     } else {
+                        failCount++;
                         log(`[${platform.toUpperCase()}] Error: ${resData.message}`, 'error');
                     }
                 });
 
-                log("🎉 Video branded and published successfully!", 'success');
+                if (okPlatforms.length > 0 && failCount === 0) {
+                    log("🎉 Video branded and published successfully!", 'success');
+                } else if (okPlatforms.length > 0) {
+                    log(`✅ Published to ${okPlatforms.join(', ')} (${failCount} platform needs attention above).`, 'success');
+                } else {
+                    log("⚠️ Publishing failed on selected platforms. Please check errors above.", 'error');
+                }
             }
 
             // MODE 3: AI GENERATOR
