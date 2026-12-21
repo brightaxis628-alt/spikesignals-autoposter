@@ -28,32 +28,30 @@ CHANNELS = {
         "email": "brightaxis628@gmail.com",
         "env_var": "YOUTUBE_TOKEN_BRIGHTAXIS",
         "token_file": "token_brightaxis.json",
+        "secret_candidates": ["client_secret_brightaxis.json", "client_secret.json"],
     },
     "copilot": {
         "name": "MyInterviewCopilot",
         "email": "myinterviewcopilot@gmail.com",
         "env_var": "YOUTUBE_TOKEN_COPILOT",
         "token_file": "token_copilot.json",
+        "secret_candidates": ["client_secret_copilot.json", "client_secret.json"],
     },
 }
 
 
-def authorize_channel(slot_key: str) -> tuple[str, str, str]:
+def authorize_channel(slot_key: str, open_browser: bool = True) -> tuple[str, str, str]:
     info = CHANNELS[slot_key]
-    print("\n" + "=" * 70)
-    print(f"🎬 Authorizing YouTube Channel: {info['name']} ({info['email']})")
-    print("=" * 70)
-    print(f"👉 When the Google login tab opens in your browser:")
-    print(f"   1. Sign in / pick account:  {info['email']}")
-    print(f"   2. If prompted for channel, choose:  {info['name']}")
-    print(f"   3. If 'Google hasn't verified this app' appears:")
-    print(f"      Click 'Advanced' -> 'Go to SpikeSignals (unsafe)' -> 'Continue / Allow'")
-    print("-" * 70)
+    secret_file = next((p for p in info["secret_candidates"] if os.path.exists(p)), "client_secret.json")
+    print("\n" + "=" * 70, flush=True)
+    print(f"🎬 Authorizing YouTube Channel: {info['name']} ({info['email']}) using {secret_file}", flush=True)
+    print("=" * 70, flush=True)
 
-    flow = InstalledAppFlow.from_client_secrets_file("client_secret.json", SCOPES)
+    flow = InstalledAppFlow.from_client_secrets_file(secret_file, SCOPES)
     creds = flow.run_local_server(
         port=0,
-        prompt="select_account consent",
+        open_browser=open_browser,
+        prompt="consent",
         access_type="offline",
         login_hint=info["email"],
     )
@@ -84,7 +82,10 @@ def main():
         print("ERROR: client_secret.json not found in this folder.")
         sys.exit(1)
 
-    arg = sys.argv[1].lower().strip() if len(sys.argv) > 1 else "all"
+    args = [a.lower().strip() for a in sys.argv[1:]]
+    open_browser = "--no-browser" not in args
+    clean_args = [a for a in args if a != "--no-browser"]
+    arg = clean_args[0] if clean_args else "all"
     if arg in ("brightaxis", "1"):
         targets = ["brightaxis"]
     elif arg in ("copilot", "myinterviewcopilot", "2"):
@@ -94,12 +95,12 @@ def main():
 
     results = []
     for key in targets:
-        env_var, b64_val, ch_title = authorize_channel(key)
+        env_var, b64_val, ch_title = authorize_channel(key, open_browser=open_browser)
         results.append((env_var, b64_val, ch_title))
 
     # Save local copy for easy copy-paste (gitignored)
     out_txt = "render_youtube_tokens.txt"
-    with open(out_txt, "w", encoding="utf-8") as f:
+    with open(out_txt, "a", encoding="utf-8") as f:
         for env_var, b64_val, ch_title in results:
             f.write(f"# Channel: {ch_title}\n{env_var}={b64_val}\n\n")
 

@@ -1,6 +1,7 @@
 # Secrets and Environment Variables
 .env
 client_secret.json
+client_secret_*.json
 token.pickle
 token_*.pickle
 token_*.json
