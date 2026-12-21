@@ -74,7 +74,7 @@ def health_check():
     return {
         "status": "online",
         "service": "SpikeSignals Video Autoposter & Downloader",
-        "version": "2.2.0"
+        "version": "2.3.0"
     }
 
 @app.get("/platform-status")
@@ -166,28 +166,57 @@ def auto_make_copy(data: CopyRequest):
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
+def _cleanup_old_media(max_age_seconds: int = 3600):
+    """Purges temp files older than 1 hour in uploads/ and output/ so Render disk/tmpfs stays light."""
+    import time
+    now = time.time()
+    for folder in ("uploads", "output"):
+        if not os.path.isdir(folder):
+            continue
+        for fname in os.listdir(folder):
+            fpath = os.path.join(folder, fname)
+            try:
+                if os.path.isfile(fpath) and (now - os.path.getmtime(fpath)) > max_age_seconds:
+                    os.remove(fpath)
+            except Exception:
+                pass
+
+
+def _save_upload_streaming(upload_file: UploadFile, dest_path: str):
+    """Streams uploaded file to disk in 1MB chunks without loading entire video into Python RAM."""
+    upload_file.file.seek(0)
+    with open(dest_path, "wb") as f:
+        shutil.copyfileobj(upload_file.file, f, length=1024 * 1024)
+
+
 @app.post("/analyze-video-content")
 async def analyze_video_content(
     file: UploadFile = File(...),
     topic: Optional[str] = Form("trading")
 ):
     """
-    Multimodal Video Inspection: Saves uploaded video, extracts keyframes,
-    inspects actual visual scenes with AI Vision, and returns authentic viral copy.
+    Multimodal Video Inspection: Streams uploaded video to disk (low RAM), extracts keyframes,
+    inspects actual visual scenes with AI Vision, and returns authentic viral copy + saved_filename
+    so /process-video can reuse the file without re-uploading over mobile data.
     """
     try:
-        import time, re
-        safe_name = re.sub(r'[^a-zA-Z0-9_\.-]', '_', file.filename or "video.mp4")
+        import asyncio, time, re
+        _cleanup_old_media()
+        raw_name = os.path.basename(file.filename or "video.mp4")
+        safe_name = re.sub(r'[^a-zA-Z0-9_\.-]', '_', raw_name) or "video.mp4"
         saved_filename = f"manual_{int(time.time())}_{safe_name}"
         saved_path = f"uploads/{saved_filename}"
 
-        with open(saved_path, "wb") as f:
-            f.write(await file.read())
+        await asyncio.to_thread(_save_upload_streaming, file, saved_path)
+        await file.close()
 
-        copy_data = generate_viral_copy(
-            title=file.filename,
-            topic=topic or "trading",
-            video_path=saved_path
+        copy_data = await asyncio.to_thread(
+            generate_viral_copy,
+            file.filename,
+            topic or "trading",
+            "",
+            "",
+            saved_path,
         )
         return {
             "status": "success",
@@ -205,12 +234,12 @@ async def upload_logo(file: UploadFile = File(...)):
     Returns saved path and public preview URL.
     """
     try:
-        import time, re
-        safe_name = re.sub(r'[^a-zA-Z0-9_\.-]', '_', file.filename or "logo.png")
+        import asyncio, time, re
+        safe_name = re.sub(r'[^a-zA-Z0-9_\.-]', '_', os.path.basename(file.filename or "logo.png"))
         saved_filename = f"custom_{int(time.time())}_{safe_name}"
         saved_path = f"logos/{saved_filename}"
-        with open(saved_path, "wb") as f:
-            f.write(await file.read())
+        await asyncio.to_thread(_save_upload_streaming, file, saved_path)
+        await file.close()
         return {
             "status": "success",
             "logo_path": saved_path,
@@ -222,29 +251,49 @@ async def upload_logo(file: UploadFile = File(...)):
 
 @app.post("/process-video")
 async def process_video(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    saved_filename: Optional[str] = Form(None),
     logo_path: str = Form("logos/logo.png"),
     logo_position: str = Form("top-left")
 ):
-    import re, time
-    raw_name = os.path.basename(file.filename or "video.mp4")
-    safe_name = re.sub(r'[^a-zA-Z0-9_\.-]', '_', raw_name) or "video.mp4"
-    stamped_name = f"{int(time.time())}_{safe_name}"
+    try:
+        import asyncio, re, time
+        _cleanup_old_media()
 
-    input_path = f"uploads/{stamped_name}"
-    with open(input_path, "wb") as f:
-        f.write(await file.read())
+        input_path = None
+        stamped_name = None
 
-    output_filename = f"edited_{stamped_name}"
-    output_path = f"output/{output_filename}"
-    effective_logo = logo_path if (logo_path and os.path.exists(logo_path)) else "logos/logo.png"
+        # 1. Fast path: Reuse video already uploaded during /analyze-video-content (0 MB extra mobile upload!)
+        if saved_filename:
+            clean_saved = os.path.basename(saved_filename.strip())
+            candidate = os.path.join("uploads", clean_saved)
+            if clean_saved and os.path.exists(candidate) and os.path.getsize(candidate) > 0:
+                input_path = candidate
+                stamped_name = clean_saved
 
-    if os.path.exists(effective_logo):
-        add_logo(input_path, effective_logo, output_path, position=logo_position)
-    else:
-        shutil.copy(input_path, output_path)
+        # 2. Standard path: Stream uploaded file in 1MB chunks (low RAM, safe for 512MB Render)
+        if not input_path:
+            if file is None:
+                return {"status": "need_upload", "message": "Cached upload not on server; please send file."}
+            raw_name = os.path.basename(file.filename or "video.mp4")
+            safe_name = re.sub(r'[^a-zA-Z0-9_\.-]', '_', raw_name) or "video.mp4"
+            stamped_name = f"{int(time.time())}_{safe_name}"
+            input_path = f"uploads/{stamped_name}"
+            await asyncio.to_thread(_save_upload_streaming, file, input_path)
+            await file.close()
 
-    return {"status": "success", "output_file": output_filename}
+        output_filename = f"edited_{stamped_name}"
+        output_path = f"output/{output_filename}"
+        effective_logo = logo_path if (logo_path and os.path.exists(logo_path)) else "logos/logo.png"
+
+        if os.path.exists(effective_logo):
+            await asyncio.to_thread(add_logo, input_path, effective_logo, output_path, logo_position)
+        else:
+            await asyncio.to_thread(shutil.copy, input_path, output_path)
+
+        return {"status": "success", "output_file": output_filename}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
 
 class FetchVideoRequest(BaseModel):
     url: str
@@ -254,7 +303,7 @@ class FetchVideoRequest(BaseModel):
     logo_position: Optional[str] = "top-left"
 
 @app.post("/fetch-video")
-async def fetch_video(data: FetchVideoRequest):
+def fetch_video(data: FetchVideoRequest):
     """
     Downloads a video from TikTok, Instagram, YouTube, or direct link,
     adds logo at selected position, and makes it ready for publishing.
@@ -301,7 +350,7 @@ class FetchAndPublishRequest(BaseModel):
     logo_position: Optional[str] = "top-left"
 
 @app.post("/fetch-and-publish")
-async def fetch_and_publish(data: FetchAndPublishRequest, request: Request):
+def fetch_and_publish(data: FetchAndPublishRequest, request: Request):
     """
     One-click workflow: Fetches/downloads video, places logo at selected position,
     and publishes directly to TikTok, Instagram, and YouTube.
@@ -446,7 +495,7 @@ async def generate_ai_media(data: AIGenerationRequest, request: Request):
         return {"status": "error", "message": str(e)}
 
 @app.post("/publish-all")
-async def publish_all(data: PublishRequest, request: Request):
+def publish_all(data: PublishRequest, request: Request):
     try:
         edited_video_path = f"output/{data.video_filename}"
         

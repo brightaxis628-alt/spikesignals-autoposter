@@ -92,10 +92,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     let manualState = {
         file: null,
+        savedServerFilename: null,
         title: '',
         desc: '',
         caption: ''
     };
+    let activeAnalyzePromise = null;
 
     const TRENDING_HINT = `<i class="fa-solid fa-hand-pointer"></i> Search & select a trending video above (or paste a link) — title, description & caption are auto-crafted from it.`;
     const MANUAL_HINT = `<i class="fa-solid fa-cloud-arrow-up"></i> Drop a video file above — title, description & caption are auto-crafted from the video.`;
@@ -638,6 +640,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const file = files[0];
             if (file.type.startsWith('video/')) {
                 selectedFile = file;
+                manualState.file = file;
+                manualState.savedServerFilename = null;
                 fileName.textContent = file.name;
                 dropZone.classList.add('hidden');
                 filePreview.classList.remove('hidden');
@@ -668,17 +672,22 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 }
 
-                // Analyze video frames directly with backend Multimodal Vision
+                // Analyze video frames directly with backend Multimodal Vision (also caches upload on server!)
                 const formData = new FormData();
                 formData.append('file', file);
                 formData.append('topic', currentTopic);
 
-                fetch('/analyze-video-content', {
+                const thisPromise = fetch('/analyze-video-content', {
                     method: 'POST',
                     body: formData
                 })
                 .then(res => res.json())
                 .then(json => {
+                    if (selectedFile === file || manualState.file === file) {
+                        if (json.saved_filename) {
+                            manualState.savedServerFilename = json.saved_filename;
+                        }
+                    }
                     if (json.status === 'success' && json.data) {
                         if (selectedFile !== file && manualState.file !== file) return; // file was removed/replaced
                         writeCopyForMode('upload', json.data.title || '', json.data.description || '', json.data.caption || '');
@@ -693,7 +702,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 .catch(err => {
                     console.warn("Visual inspection fallback:", err);
                     fallbackCopy();
+                })
+                .finally(() => {
+                    if (activeAnalyzePromise === thisPromise) {
+                        activeAnalyzePromise = null;
+                    }
                 });
+                activeAnalyzePromise = thisPromise;
 
                 function fallbackCopy() {
                     if (currentMode !== 'upload' || selectedFile !== file) return;
@@ -711,7 +726,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     removeBtn.addEventListener('click', () => {
         selectedFile = null;
-        manualState = { file: null, title: '', desc: '', caption: '' };
+        activeAnalyzePromise = null;
+        manualState = { file: null, savedServerFilename: null, title: '', desc: '', caption: '' };
         fileInput.value = '';
         dropZone.classList.remove('hidden');
         filePreview.classList.add('hidden');
@@ -937,20 +953,78 @@ document.addEventListener('DOMContentLoaded', () => {
             // MODE 2: MANUAL UPLOAD & PUBLISH
             else if (currentMode === 'upload') {
                 const sizeMB = (selectedFile.size / (1024 * 1024)).toFixed(1);
-                log(`[1/3] Uploading local file: ${selectedFile.name} (${sizeMB} MB)...`, 'info');
-                const formData = new FormData();
-                formData.append('file', selectedFile);
-                formData.append('logo_path', chosenLogoPath);
-                formData.append('logo_position', chosenPosition);
 
-                const uploadRes = await fetch('/process-video', {
-                    method: 'POST',
-                    body: formData
-                });
-                const uploadData = await uploadRes.json();
+                // Resilient fetch helper for mobile networks & Render spin-up
+                async function fetchJsonResilient(url, makeOptions) {
+                    for (let attempt = 1; attempt <= 2; attempt++) {
+                        try {
+                            const r = await fetch(url, makeOptions());
+                            const text = await r.text();
+                            try {
+                                return JSON.parse(text);
+                            } catch (_) {
+                                throw new Error(`Server returned HTTP ${r.status}. Retrying may fix this.`);
+                            }
+                        } catch (netErr) {
+                            if (attempt === 1) {
+                                log(`Network hiccup detected — reconnecting to cloud server & retrying...`, 'info');
+                                try { await fetch('/health', { cache: 'no-store' }); } catch (_) {}
+                                await new Promise(res => setTimeout(res, 1500));
+                            } else {
+                                throw netErr;
+                            }
+                        }
+                    }
+                }
 
-                if (uploadData.status !== 'success') {
-                    throw new Error(uploadData.message || "Video processing failed.");
+                // If initial /analyze-video-content upload is still in progress, wait for it instead of double-uploading!
+                if (activeAnalyzePromise && !manualState.savedServerFilename) {
+                    log(`[1/3] Finishing background upload of ${selectedFile.name} (${sizeMB} MB)...`, 'info');
+                    try { await activeAnalyzePromise; } catch (_) {}
+                }
+
+                let uploadData = null;
+
+                // Fast path: Reuse video already uploaded to server during file selection (0 MB duplicate mobile upload!)
+                if (manualState.savedServerFilename) {
+                    log(`[1/3] Branding already-uploaded video (${selectedFile.name}, ${sizeMB} MB) on server...`, 'info');
+                    uploadData = await fetchJsonResilient('/process-video', () => {
+                        const fd = new FormData();
+                        fd.append('saved_filename', manualState.savedServerFilename);
+                        fd.append('logo_path', chosenLogoPath);
+                        fd.append('logo_position', chosenPosition);
+                        return { method: 'POST', body: fd };
+                    });
+                }
+
+                // Fallback path: Direct chunked upload if file was not cached on server yet
+                if (!uploadData || uploadData.status === 'need_upload') {
+                    // Check mobile browser still has read permission to the File (Android revokes after app switch)
+                    try {
+                        await selectedFile.slice(0, 32).arrayBuffer();
+                    } catch (permErr) {
+                        throw new Error("Mobile browser reset file access after switching apps — please tap '✕' next to the file name, select the video again, and tap Process & Publish.");
+                    }
+
+                    log(`[1/3] Uploading local file: ${selectedFile.name} (${sizeMB} MB)...`, 'info');
+                    const procHeartbeat = setInterval(() => {
+                        log(`Uploading & branding ${sizeMB} MB video (${posDisplay})...`, 'info');
+                    }, 7000);
+                    try {
+                        uploadData = await fetchJsonResilient('/process-video', () => {
+                            const fd = new FormData();
+                            fd.append('file', selectedFile);
+                            fd.append('logo_path', chosenLogoPath);
+                            fd.append('logo_position', chosenPosition);
+                            return { method: 'POST', body: fd };
+                        });
+                    } finally {
+                        clearInterval(procHeartbeat);
+                    }
+                }
+
+                if (!uploadData || uploadData.status !== 'success') {
+                    throw new Error((uploadData && uploadData.message) || "Video processing failed.");
                 }
 
                 const outputFileName = uploadData.output_file;
@@ -971,20 +1045,19 @@ document.addEventListener('DOMContentLoaded', () => {
                     log(`Uploading ${sizeMB} MB video to CDN & publishing on ${platforms.join(', ')}...`, 'info');
                 }, 8000);
 
-                let publishRes;
+                let publishData;
                 try {
-                    publishRes = await fetch('/publish-all', {
+                    publishData = await fetchJsonResilient('/publish-all', () => ({
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(publishPayload)
-                    });
+                    }));
                 } finally {
                     clearInterval(uploadHeartbeat);
                 }
 
-                const publishData = await publishRes.json();
-                if (publishData.status !== 'success') {
-                    throw new Error(publishData.message || "Publishing failed.");
+                if (!publishData || publishData.status !== 'success') {
+                    throw new Error((publishData && publishData.message) || "Publishing failed.");
                 }
 
                 let okPlatforms = [];
