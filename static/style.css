@@ -644,8 +644,8 @@ textarea {
 /* Platforms Grid */
 .platform-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 0.8rem;
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+    gap: 0.75rem;
 }
 
 .platform-toggle input {
@@ -725,6 +725,24 @@ textarea {
 .platform-toggle input:checked + .platform-card.youtube i,
 .platform-toggle input:checked + .platform-card.youtube span {
     color: #ff4d4d;
+}
+
+.platform-toggle input:checked + .platform-card.facebook {
+    border-color: #1877f2;
+    box-shadow: 0 4px 15px rgba(24, 119, 242, 0.28);
+}
+.platform-toggle input:checked + .platform-card.facebook i,
+.platform-toggle input:checked + .platform-card.facebook span {
+    color: #60a5fa;
+}
+
+.platform-toggle input:checked + .platform-card.threads {
+    border-color: #e2e8f0;
+    box-shadow: 0 4px 15px rgba(226, 232, 240, 0.22);
+}
+.platform-toggle input:checked + .platform-card.threads i,
+.platform-toggle input:checked + .platform-card.threads span {
+    color: #f8fafc;
 }
 
 /* Primary Action Button */
@@ -1048,7 +1066,7 @@ textarea {
         grid-template-columns: 1fr;
     }
     .platform-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: repeat(2, 1fr);
     }
     .yt-channel-grid {
         grid-template-columns: 1fr;

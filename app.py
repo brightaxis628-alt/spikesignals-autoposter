@@ -12,7 +12,7 @@ load_dotenv()
 
 from services.video_editor import add_logo
 from services.downloader_service import download_video_from_url, search_trending_videos
-from services.zernio_service import publish_video as zernio_publish_video, get_zernio_client
+from services.zernio_service import publish_video as zernio_publish_video, get_zernio_client, list_all_connected_accounts
 from services.youtube_service import upload_video as native_youtube_upload, check_youtube_status, YOUTUBE_ACCOUNTS
 from services.ai_generator_service import generate_video_prompts, generate_kling_video, generate_viral_copy
 
@@ -74,31 +74,37 @@ def health_check():
     return {
         "status": "online",
         "service": "SpikeSignals Video Autoposter & Downloader",
-        "version": "2.3.0"
+        "version": "2.4.0"
     }
 
 @app.get("/platform-status")
 def platform_status():
-    """Returns live connection health for Instagram, TikTok, and YouTube."""
+    """Returns live connection health for Instagram, TikTok, Facebook, Threads, and YouTube across all Zernio keys."""
     platforms = {
         "instagram": {"connected": True, "handle": "@myinterviewcopilot"},
         "tiktok": {"connected": True, "handle": "@brightaxis6"},
+        "facebook": {"connected": False, "status": "setup_pending", "message": "Connect Facebook Page in Zernio (ZERNIO_API_KEY_2)"},
+        "threads": {"connected": False, "status": "setup_pending", "message": "Connect Threads in Zernio (ZERNIO_API_KEY_2)"},
         "youtube": {"connected": False, "status": "checking"}
     }
     zernio_has_youtube = False
     try:
-        client = get_zernio_client()
-        accounts_res = client.accounts.list()
-        for acc in accounts_res.accounts:
-            p_val = getattr(acc.platform, "value", str(acc.platform)).lower()
-            uname = getattr(acc, "username", None)
+        for acc in list_all_connected_accounts():
+            p_val = acc["platform"]
+            uname = acc.get("username")
+            disp = acc.get("display_name")
+            label = f"@{uname}" if uname else (disp or "Connected")
             if "instagram" in p_val:
-                platforms["instagram"] = {"connected": True, "handle": f"@{uname}" if uname else "@myinterviewcopilot"}
+                platforms["instagram"] = {"connected": True, "handle": label}
             elif "tiktok" in p_val:
-                platforms["tiktok"] = {"connected": True, "handle": f"@{uname}" if uname else "@brightaxis6"}
+                platforms["tiktok"] = {"connected": True, "handle": label}
+            elif "facebook" in p_val:
+                platforms["facebook"] = {"connected": True, "handle": disp or label}
+            elif "threads" in p_val:
+                platforms["threads"] = {"connected": True, "handle": label}
             elif "youtube" in p_val:
                 zernio_has_youtube = True
-                platforms["youtube"] = {"connected": True, "handle": f"@{uname}" if uname else "Connected"}
+                platforms["youtube"] = {"connected": True, "handle": label}
     except Exception as e:
         print(f"[PLATFORM-STATUS] Zernio check warning: {e}")
 
@@ -399,6 +405,23 @@ def fetch_and_publish(data: FetchAndPublishRequest, request: Request):
             except Exception as e:
                 results["tiktok"] = {"status": "error", "message": str(e)}
 
+        # 2b. Facebook Page Upload via Zernio
+        if "facebook" in data.platforms:
+            try:
+                zernio_publish_video(public_video_url, caption, "facebook")
+                results["facebook"] = {"status": "success", "result": "Published to Facebook Page via Zernio"}
+            except Exception as e:
+                results["facebook"] = {"status": "error", "message": str(e)}
+
+        # 2c. Meta Threads Upload via Zernio
+        if "threads" in data.platforms:
+            try:
+                threads_text = f"{title}\n\n{description}".strip() if (title or description) else caption
+                zernio_publish_video(public_video_url, threads_text, "threads")
+                results["threads"] = {"status": "success", "result": "Published to Threads via Zernio"}
+            except Exception as e:
+                results["threads"] = {"status": "error", "message": str(e)}
+
         # 3. YouTube Upload (Supports choosing @BrightAxisCo, @MyInterviewCopilot, or both)
         if "youtube" in data.platforms:
             yt_targets = [a for a in (data.youtube_accounts or ["brightaxis"]) if a in YOUTUBE_ACCOUNTS] or ["brightaxis"]
@@ -524,6 +547,24 @@ def publish_all(data: PublishRequest, request: Request):
                 results["tiktok"] = {"status": "success", "result": "Published via Zernio"}
             except Exception as e:
                 results["tiktok"] = {"status": "error", "message": str(e)}
+
+        # 2b. Facebook Page Upload via Zernio
+        if "facebook" in data.platforms:
+            try:
+                fb_caption = data.caption.strip() if data.caption else f"{data.title}\n\n{data.description}"
+                zernio_publish_video(public_video_url, fb_caption, "facebook")
+                results["facebook"] = {"status": "success", "result": "Published to Facebook Page via Zernio"}
+            except Exception as e:
+                results["facebook"] = {"status": "error", "message": str(e)}
+
+        # 2c. Meta Threads Upload via Zernio
+        if "threads" in data.platforms:
+            try:
+                threads_text = f"{data.title}\n\n{data.description}".strip() if (data.title or data.description) else data.caption
+                zernio_publish_video(public_video_url, threads_text, "threads")
+                results["threads"] = {"status": "success", "result": "Published to Threads via Zernio"}
+            except Exception as e:
+                results["threads"] = {"status": "error", "message": str(e)}
 
         # 3. YouTube Upload (Supports choosing @BrightAxisCo, @MyInterviewCopilot, or both)
         if "youtube" in data.platforms:

@@ -135,11 +135,31 @@ document.addEventListener('DOMContentLoaded', () => {
         updateYtSelectorVisibility();
     }
 
-    // Non-blocking platform connection health check (syncs @BrightAxisCo & @MyInterviewCopilot badges)
+    // Non-blocking platform connection health check (syncs Facebook, Threads & YouTube badges)
     (async function syncPlatformHealth() {
         try {
             const res = await fetch('/platform-status');
             const data = await res.json();
+            if (data.status === 'success' && data.platforms) {
+                // Sync Facebook & Threads connection state
+                ['facebook', 'threads'].forEach(platKey => {
+                    const pInfo = data.platforms[platKey];
+                    const cb = document.getElementById(`${platKey}Checkbox`) || document.querySelector(`input[name="platforms"][value="${platKey}"]`);
+                    const badge = document.getElementById(`${platKey}Badge`) || document.querySelector(`.platform-card.${platKey} .account-badge`);
+                    if (!pInfo || !badge) return;
+                    if (pInfo.connected) {
+                        badge.innerHTML = `<i class="fa-solid fa-circle-check"></i> ${escapeHtml(pInfo.handle || 'Connected')}`;
+                        badge.style.background = 'rgba(16, 185, 129, 0.14)';
+                        badge.style.color = '#34d399';
+                    } else {
+                        if (cb) cb.checked = false;
+                        badge.innerHTML = `<i class="fa-solid fa-clock-rotate-left"></i> Connect Pending`;
+                        badge.style.background = 'rgba(245, 158, 11, 0.18)';
+                        badge.style.color = '#fbbf24';
+                        badge.title = pInfo.message || `Connect ${platKey} in Zernio and add ZERNIO_API_KEY_2`;
+                    }
+                });
+            }
             if (data.status === 'success' && data.platforms && data.platforms.youtube) {
                 const ytInfo = data.platforms.youtube;
                 const accounts = ytInfo.accounts || {};
